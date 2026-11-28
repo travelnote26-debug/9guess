@@ -201,6 +201,8 @@
     background:linear-gradient(160deg, rgba(244,63,94,.3), rgba(190,24,93,.22));
   }
   .slot.missed .slot-answer{ color:#fecdd3; }
+  .slot-undoable{ cursor:pointer; }
+  .slot-undoable:active{ transform:scale(.96); }
   @keyframes slotPop{
     0%{ transform:scale(.7) rotate(-4deg); }
     65%{ transform:scale(1.08) rotate(2deg); }
@@ -597,7 +599,7 @@
 <!-- ================= TURN SUMMARY ================= -->
 <div id="summaryModal" class="hidden fixed inset-0 z-[65] flex items-center justify-center px-4 py-8">
   <div class="absolute inset-0 bg-[#1e1b4b]/75 backdrop-blur-md"></div>
-  <div id="summaryCard" class="relative w-full max-w-md rounded-3xl bg-white text-[#3b0764] p-5 sm:p-6 text-center pop-in border-4 border-white/70" style="box-shadow:0 30px 80px -12px rgba(0,0,0,.65);">
+  <div id="summaryCard" class="relative w-full max-w-md max-h-[92vh] overflow-y-auto rounded-3xl bg-white text-[#3b0764] p-5 sm:p-6 text-center pop-in border-4 border-white/70" style="box-shadow:0 30px 80px -12px rgba(0,0,0,.65);">
     <div class="text-5xl mb-1" id="sumEmoji">⏰</div>
     <h3 id="sumTitle" class="text-2xl font-extrabold text-fuchsia-600 leading-tight">¡SE ACABÓ EL TIEMPO!</h3>
     <p id="sumSub" class="text-sm font-semibold text-purple-900/70 mt-1">...</p>
@@ -620,6 +622,8 @@
     <div id="sumBonus" class="hidden mt-2 rounded-full bg-yellow-100 border border-yellow-300 px-3 py-1 text-[11px] font-extrabold text-amber-600"></div>
 
     <div id="sumAnswers" class="grid grid-cols-3 gap-1.5 mt-4"></div>
+    <div id="sumEditHint" class="mt-2 text-[10px] font-bold text-purple-400">Toca las respuestas o la trampa para corregirlas antes de pasar el móvil.</div>
+    <div id="sumTrapRow" class="mt-2 flex-wrap items-center justify-center gap-1.5" style="display:none"></div>
 
     <div class="mt-2 text-[10px] font-bold text-purple-400">🔥 Mejor racha del turno: <span id="sumStreak">x1</span></div>
 
@@ -715,7 +719,7 @@
   const SLOTS = 9;
   const STORAGE_KEY = 'guess9_setup_v2';
   const SAVE_KEY = 'guess9_saved_game_v2';
-  const SAVE_VERSION = 3;
+  const SAVE_VERSION = 4;
   const RING_CIRC = 2 * Math.PI * 34;
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -956,6 +960,9 @@
     turnFound: 0,
     turnTraps: 0,
     turnBestStreak: 0,
+    turnBonus: 0,
+    turnBase: null,
+    turnEvents: [],
     timeLeft: 0,
     timerId: null,
     lastTick: 0,
@@ -1180,6 +1187,9 @@
       turnFound: 0,
       turnTraps: 0,
       turnBestStreak: 0,
+      turnBonus: 0,
+      turnBase: null,
+      turnEvents: [],
       timeLeft: 0,
       lastTick: 0
     };
@@ -1197,6 +1207,9 @@
       snapshot.turnFound = state.turnFound;
       snapshot.turnTraps = state.turnTraps;
       snapshot.turnBestStreak = state.turnBestStreak;
+      snapshot.turnBonus = state.turnBonus || 0;
+      snapshot.turnBase = state.turnBase ? { ...state.turnBase } : null;
+      snapshot.turnEvents = (state.turnEvents || []).map((ev) => ({ ...ev }));
       snapshot.timeLeft = state.timeLeft;
       snapshot.lastTick = state.lastTick;
     }
@@ -1286,6 +1299,38 @@
       saved.turnFound = Math.max(0, toNum(raw.turnFound, 0));
       saved.turnTraps = Math.max(0, toNum(raw.turnTraps, 0));
       saved.turnBestStreak = Math.max(0, toNum(raw.turnBestStreak, 0));
+
+      const turnEvents = Array.isArray(raw.turnEvents) ? raw.turnEvents.map((ev) => {
+        if(!ev || typeof ev !== 'object') return null;
+        if(ev.type === 'found' && cat.answers.includes(ev.answer)){
+          return { type: 'found', answer: ev.answer, viaSpark: !!ev.viaSpark };
+        }
+        if(ev.type === 'trap' && cat.traps.includes(ev.trap)){
+          return { type: 'trap', trap: ev.trap };
+        }
+        if(ev.type === 'wrong'){ return { type: 'wrong' }; }
+        return null;
+      }).filter(Boolean) : [];
+      if(!turnEvents.length && foundList.length){
+        foundList.forEach((a) => turnEvents.push({ type: 'found', answer: a, viaSpark: false }));
+        usedTraps.forEach((t) => turnEvents.push({ type: 'trap', trap: t }));
+      }
+      saved.turnEvents = turnEvents;
+
+      const current = players[turnIndex % players.length];
+      saved.turnBase = raw.turnBase && typeof raw.turnBase === 'object' ? {
+        score: toNum(raw.turnBase.score, 0),
+        found: Math.max(0, toNum(raw.turnBase.found, 0)),
+        traps: Math.max(0, toNum(raw.turnBase.traps, 0)),
+        bestStreak: Math.max(0, toNum(raw.turnBase.bestStreak, 0))
+      } : {
+        score: current.score - saved.turnPoints,
+        found: Math.max(0, current.found - saved.turnFound),
+        traps: Math.max(0, current.traps - saved.turnTraps),
+        bestStreak: 0
+      };
+      saved.turnBonus = Math.max(0, toNum(raw.turnBonus, 0));
+
       saved.timeLeft = Math.min(timeLeft, seconds);
       saved.lastTick = toNum(raw.lastTick, Math.ceil(saved.timeLeft));
     } else {
@@ -1357,6 +1402,9 @@
     state.turnFound = saved.turnFound || 0;
     state.turnTraps = saved.turnTraps || 0;
     state.turnBestStreak = saved.turnBestStreak || 0;
+    state.turnBonus = saved.turnBonus || 0;
+    state.turnBase = saved.turnBase ? { ...saved.turnBase } : null;
+    state.turnEvents = saved.turnEvents ? saved.turnEvents.map((ev) => ({ ...ev })) : [];
     state.timeLeft = saved.timeLeft || 0;
     state.lastTick = saved.lastTick || 0;
     state.running = false;
@@ -2029,11 +2077,25 @@
       state.turnFound = 0;
       state.turnTraps = 0;
       state.turnBestStreak = 0;
+      state.turnBonus = 0;
+      state.turnBase = { score: p.score, found: p.found, traps: p.traps, bestStreak: p.bestStreak };
+      state.turnEvents = [];
       state.timeLeft = state.seconds;
       state.lastTick = state.seconds;
-    } else if(!(state.timeLeft > 0)){
-      state.timeLeft = state.seconds;
-      state.lastTick = state.seconds;
+    } else {
+      if(!state.turnBase){
+        state.turnBase = {
+          score: p.score - state.turnPoints,
+          found: Math.max(0, p.found - state.turnFound),
+          traps: Math.max(0, p.traps - state.turnTraps),
+          bestStreak: 0
+        };
+      }
+      if(!Array.isArray(state.turnEvents)){ state.turnEvents = []; }
+      if(!(state.timeLeft > 0)){
+        state.timeLeft = state.seconds;
+        state.lastTick = state.seconds;
+      }
     }
     clearPresenterHint();
     state.running = true;
@@ -2145,6 +2207,51 @@
     $('timerText').style.color = danger ? '#fecdd3' : '#ffffff';
   }
 
+  function recomputeTurn(){
+    const p = currentPlayer();
+    if(!p || !state.cat) return;
+    const base = state.turnBase || {
+      score: p.score - state.turnPoints,
+      found: Math.max(0, p.found - state.turnFound),
+      traps: Math.max(0, p.traps - state.turnTraps),
+      bestStreak: 0
+    };
+    let streak = 0;
+    let points = 0;
+    let foundCount = 0;
+    let trapCount = 0;
+    let best = 0;
+    (state.turnEvents || []).forEach((ev) => {
+      if(ev.type === 'found'){
+        streak += 1;
+        best = Math.max(best, streak);
+        const mult = state.mode === 'racha' ? Math.min(streak, 5) : 1;
+        points += ev.viaSpark ? 50 : answerPoints(ev.answer) * mult;
+        foundCount += 1;
+      } else if(ev.type === 'trap'){
+        points -= 75;
+        trapCount += 1;
+        streak = 0;
+      } else if(ev.type === 'wrong'){
+        streak = 0;
+      }
+    });
+    const bonus = state.ended && foundCount >= SLOTS ? (state.mode === 'racha' ? 500 : 250) : 0;
+    state.turnBonus = bonus;
+    state.streak = streak;
+    state.turnPoints = points + bonus;
+    state.turnFound = foundCount;
+    state.turnTraps = trapCount;
+    state.turnBestStreak = best;
+    p.score = base.score + state.turnPoints;
+    p.found = base.found + foundCount;
+    p.traps = base.traps + trapCount;
+    p.bestStreak = Math.max(base.bestStreak, best);
+    const scoreEl = $('gamePlayerScore');
+    if(scoreEl){ scoreEl.textContent = nf.format(p.score); }
+    updateStreakBadge();
+  }
+
   function renderSlots(){
     const grid = $('slotsGrid');
     grid.innerHTML = '';
@@ -2158,6 +2265,16 @@
       } else if(slot.state === 'found'){
         el.classList.add('found');
         el.innerHTML = '<div class="slot-answer">' + escapeHtml(slot.answer) + '</div><div class="slot-check">✓</div>';
+        if(state.running && !state.ended){
+          el.classList.add('slot-undoable');
+          el.title = 'Toca para desmarcar';
+          el.addEventListener('click', () => {
+            if(removeFoundAnswer(slot.answer)){
+              showFlash('↩️ Desmarcada: ' + slot.answer, 'info');
+              sfxClick();
+            }
+          });
+        }
       } else {
         el.innerHTML = '<div class="slot-num">' + (i + 1) + '</div><div class="slot-lock">🔒</div>';
       }
@@ -2167,6 +2284,24 @@
 
   function answerPoints(answer){
     return (state.cat.points && state.cat.points.get(answer)) || 75;
+  }
+
+  function removeFoundAnswer(answer){
+    if(state.ended) return false;
+    const evIndex = state.turnEvents.findIndex((ev) => ev.type === 'found' && ev.answer === answer);
+    if(evIndex < 0) return false;
+    state.turnEvents.splice(evIndex, 1);
+    state.foundSet.delete(answer);
+    const listIndex = state.foundList.indexOf(answer);
+    if(listIndex >= 0){ state.foundList.splice(listIndex, 1); }
+    const slotIndex = state.slots.findIndex((s) => s.state === 'found' && s.answer === answer);
+    if(slotIndex >= 0){ state.slots[slotIndex] = { state: 'hidden' }; }
+    recomputeTurn();
+    renderSlots();
+    if(state.dynamic === 'presenter'){ renderPresenterAnswers(); }
+    updateProgress();
+    updatePowerButtons();
+    return true;
   }
 
   function renderPresenterAnswers(){
@@ -2179,7 +2314,8 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'presenter-answer' + (found ? ' found' : '') + (state.presenterHint === answer && !found ? ' hint-pulse' : '');
-      btn.disabled = !state.running || found;
+      btn.disabled = !state.running;
+      if(found){ btn.title = 'Toca para desmarcar'; }
       btn.innerHTML = '<span class="pa-word">' + escapeHtml(answer) + '</span>' +
         (found ? '<span class="check">✓</span>' : '') +
         '<span class="pa-pts">+' + points + ' pts</span>';
@@ -2191,7 +2327,8 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'presenter-trap' + (used ? ' used' : '');
-      btn.disabled = !state.running || used;
+      btn.disabled = !state.running;
+      if(used){ btn.title = 'Toca para quitar la trampa'; }
       btn.innerHTML = '<span class="pa-word">🚨 ' + escapeHtml(trap) + '</span><span class="pa-pts">-75 pts</span>';
       btn.addEventListener('click', () => markPresenterTrap(trap));
       list.appendChild(btn);
@@ -2201,15 +2338,27 @@
   function markPresenterAnswer(answer){
     if(!state.running || state.ended || !state.cat) return;
     if(state.foundSet.has(answer)){
-      showFlash('😉 Ya la tenías: ' + answer, 'dup');
-      sfxWrong();
+      if(removeFoundAnswer(answer)){
+        showFlash('↩️ Desmarcada: ' + answer, 'info');
+        sfxClick();
+      }
       return;
     }
     revealAnswer(answer, false);
   }
 
   function markPresenterTrap(trap){
-    if(!state.running || state.ended || state.usedTraps.has(trap)) return;
+    if(!state.running || state.ended) return;
+    if(state.usedTraps.has(trap)){
+      state.usedTraps.delete(trap);
+      const evIndex = state.turnEvents.findIndex((ev) => ev.type === 'trap' && ev.trap === trap);
+      if(evIndex >= 0){ state.turnEvents.splice(evIndex, 1); }
+      recomputeTurn();
+      renderPresenterAnswers();
+      showFlash('↩️ Trampa desmarcada: ' + trap, 'info');
+      sfxClick();
+      return;
+    }
     state.usedTraps.add(trap);
     applyTrap(trap);
     renderPresenterAnswers();
@@ -2303,7 +2452,6 @@
   }
 
   function revealAnswer(canonical, viaSpark){
-    const p = currentPlayer();
     let slotIndex = -1;
     if(!viaSpark){
       slotIndex = state.slots.findIndex((s) => s.state === 'hinted' && s.hintAnswer === canonical);
@@ -2320,24 +2468,17 @@
     state.foundSet.add(canonical);
     state.foundList.push(canonical);
 
-    state.streak += 1;
-    state.turnBestStreak = Math.max(state.turnBestStreak, state.streak);
-    p.bestStreak = Math.max(p.bestStreak, state.streak);
-
-    const mult = state.mode === 'racha' ? Math.min(state.streak, 5) : 1;
+    const newStreak = state.streak + 1;
+    const mult = state.mode === 'racha' ? Math.min(newStreak, 5) : 1;
     const base = answerPoints(canonical);
     const gain = viaSpark ? 50 : base * mult;
-    p.score += gain;
-    p.found += 1;
-    state.turnPoints += gain;
-    state.turnFound += 1;
+    state.turnEvents.push({ type: 'found', answer: canonical, viaSpark: !!viaSpark });
+    recomputeTurn();
 
-    $('gamePlayerScore').textContent = nf.format(p.score);
     renderSlots();
     if(state.dynamic === 'presenter') renderPresenterAnswers();
     updateProgress();
     updatePowerButtons();
-    updateStreakBadge();
 
     if(viaSpark){
       showFlash('🃏 ¡Chispa! ' + canonical + ' (+50)', 'correct');
@@ -2361,14 +2502,8 @@
   }
 
   function applyTrap(raw){
-    const p = currentPlayer();
-    p.score -= 75;
-    p.traps += 1;
-    state.turnPoints -= 75;
-    state.turnTraps += 1;
-    state.streak = 0;
-    $('gamePlayerScore').textContent = nf.format(p.score);
-    updateStreakBadge();
+    state.turnEvents.push({ type: 'trap', trap: raw });
+    recomputeTurn();
     showFlash('🚨 ¡TRAMPA! "' + raw.slice(0, 24) + '" resta 75 pts', 'trap');
     sfxTrap();
     const card = $('categoryCard');
@@ -2379,9 +2514,10 @@
   }
 
   function applyWrong(raw){
-    if(state.mode === 'racha' && state.streak > 0){
-      state.streak = 0;
-      updateStreakBadge();
+    const hadStreak = state.mode === 'racha' && state.streak > 0;
+    state.turnEvents.push({ type: 'wrong' });
+    recomputeTurn();
+    if(hadStreak){
       showFlash('❌ No está en la lista... ¡racha perdida!', 'info');
     } else {
       showFlash('❌ "' + raw.slice(0, 24) + '" no está en la lista', 'info');
@@ -2464,19 +2600,12 @@
     }
     updatePowerButtons();
 
-    const p = currentPlayer();
-    let bonus = 0;
-    if(reason === 'full'){
-      bonus = state.mode === 'racha' ? 500 : 250;
-      p.score += bonus;
-      state.turnPoints += bonus;
-      $('gamePlayerScore').textContent = nf.format(p.score);
-    }
-
     fillMissedSlots();
-    renderSummary(reason, bonus);
+    recomputeTurn();
+    renderSummary();
 
-    if(reason === 'full'){
+    const bonus = state.turnBonus;
+    if(bonus > 0){
       sfxPleno();
       celebrate(1.4);
       showFlash('🎉 ¡PLENO PERFECTO! +' + bonus + ' de bonus', 'correct');
@@ -2509,9 +2638,9 @@
     });
   }
 
-  function renderSummary(reason, bonus){
+  function renderSummary(){
     const p = currentPlayer();
-    const pleno = reason === 'full';
+    const pleno = state.turnFound >= SLOTS;
     $('sumEmoji').textContent = pleno ? '🎉' : '⏰';
     $('sumTitle').textContent = pleno ? '¡PLENO PERFECTO!' : '¡SE ACABÓ EL TIEMPO!';
     $('sumTitle').style.color = pleno ? '#db2777' : '#e11d48';
@@ -2522,8 +2651,9 @@
     $('sumTraps').textContent = String(state.turnTraps);
     $('sumStreak').textContent = 'x' + displayStreak(state.turnBestStreak);
 
+    const bonus = state.turnBonus || 0;
     const bonusEl = $('sumBonus');
-    if(pleno){
+    if(pleno && bonus > 0){
       bonusEl.classList.remove('hidden');
       bonusEl.textContent = '🎁 Bonus por pleno: +' + bonus + ' pts';
     } else {
@@ -2532,18 +2662,80 @@
 
     const grid = $('sumAnswers');
     grid.innerHTML = '';
-    state.slots.forEach((s) => {
-      const chip = document.createElement('div');
-      chip.className = 'rounded-lg px-1.5 py-1.5 text-[9px] font-extrabold leading-tight ' +
-        (s.state === 'found' ? 'bg-emerald-100 text-emerald-700 border border-emerald-300' : 'bg-rose-50 text-rose-500 border border-rose-200');
-      chip.textContent = s.answer || '—';
+    state.slots.forEach((s, index) => {
+      const found = s.state === 'found';
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'rounded-lg px-1.5 py-1.5 text-[9px] font-extrabold leading-tight border transition active:scale-95 ' +
+        (found ? 'bg-emerald-100 text-emerald-700 border-emerald-300' : 'bg-rose-50 text-rose-500 border-rose-200');
+      chip.textContent = (found ? '✓ ' : '✕ ') + (s.answer || '—');
+      chip.setAttribute('aria-pressed', found ? 'true' : 'false');
+      chip.title = found ? 'Toca para desmarcar' : 'Toca para marcar como acertada';
+      chip.addEventListener('click', () => toggleSummarySlot(index));
       grid.appendChild(chip);
     });
+
+    const trapRow = $('sumTrapRow');
+    trapRow.innerHTML = '';
+    const trap = state.cat && state.cat.traps && state.cat.traps[0];
+    if(trap){
+      const used = state.usedTraps.has(trap);
+      const trapBtn = document.createElement('button');
+      trapBtn.type = 'button';
+      trapBtn.className = 'rounded-full px-3 py-1 text-[10px] font-extrabold border transition active:scale-95 ' +
+        (used ? 'bg-rose-100 text-rose-600 border-rose-300' : 'bg-white text-purple-500 border-purple-200');
+      trapBtn.textContent = '🚨 ' + trap + (used ? ' · −75 pts (toca para quitar)' : ' · sin restar (toca para aplicar)');
+      trapBtn.addEventListener('click', () => toggleSummaryTrap(trap));
+      trapRow.appendChild(trapBtn);
+      trapRow.style.display = 'flex';
+    } else {
+      trapRow.style.display = 'none';
+    }
 
     $('sumNext').textContent = state.turnIndex >= state.totalTurns - 1 ? 'Ver resultados 🏁' : 'Pasar el móvil 🚀';
   }
 
+  function toggleSummarySlot(index){
+    if(!state.ended || !state.cat) return;
+    const slot = state.slots[index];
+    if(!slot || !slot.answer || slot.answer === '—') return;
+    if(slot.state === 'found'){
+      slot.state = 'missed';
+      const evIndex = state.turnEvents.findIndex((ev) => ev.type === 'found' && ev.answer === slot.answer);
+      if(evIndex >= 0){ state.turnEvents.splice(evIndex, 1); }
+      state.foundSet.delete(slot.answer);
+      const listIndex = state.foundList.indexOf(slot.answer);
+      if(listIndex >= 0){ state.foundList.splice(listIndex, 1); }
+    } else if(slot.state === 'missed'){
+      slot.state = 'found';
+      state.turnEvents.push({ type: 'found', answer: slot.answer, viaSpark: false });
+      state.foundSet.add(slot.answer);
+      state.foundList.push(slot.answer);
+    } else {
+      return;
+    }
+    recomputeTurn();
+    renderSummary();
+    sfxClick();
+  }
+
+  function toggleSummaryTrap(trap){
+    if(!state.ended || !state.cat || !trap) return;
+    if(state.usedTraps.has(trap)){
+      state.usedTraps.delete(trap);
+      const evIndex = state.turnEvents.findIndex((ev) => ev.type === 'trap' && ev.trap === trap);
+      if(evIndex >= 0){ state.turnEvents.splice(evIndex, 1); }
+    } else {
+      state.usedTraps.add(trap);
+      state.turnEvents.push({ type: 'trap', trap: trap });
+    }
+    recomputeTurn();
+    renderSummary();
+    sfxClick();
+  }
+
   function nextTurn(){
+    if(state.ended && state.cat){ recomputeTurn(); }
     $('summaryModal').classList.add('hidden');
     state.turnIndex += 1;
     if(state.turnIndex >= state.totalTurns){
